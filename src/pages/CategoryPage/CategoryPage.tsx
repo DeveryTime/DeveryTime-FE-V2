@@ -18,7 +18,10 @@ import type {
 import PAGE_SIZE from "../../constants/pagination";
 import postsApi from "../../api/posts.api";
 import profileApi from "../../api/profile/profile.api";
-import { hasStoredAccessToken } from "../../api/authSession";
+import { checkLoginStatus } from "../../api/authSession";
+
+const SESSION_CHECK_ERROR_MESSAGE =
+  "로그인 상태를 확인하지 못했습니다. 잠시 후 다시 시도해주세요.";
 
 interface CategoryPageProps {
   categoryId: number;
@@ -47,6 +50,8 @@ const CategoryPage = ({
   const [detailError, setDetailError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const detailRequestId = useRef(0);
+  const [isCheckingWriteSession, setIsCheckingWriteSession] = useState(false);
+  const [sessionError, setSessionError] = useState<string | null>(null);
 
   // 카테고리, 정렬 기준, 페이지가 바뀌면 서버 목록을 다시 조회한다.
   useEffect(() => {
@@ -106,16 +111,29 @@ const CategoryPage = ({
 
   const handlePostClick = async (postId: number) => {
     // 선택한 게시글과 현재 사용자의 정보를 함께 조회한다.
-    if (!localStorage.getItem("accessToken")) {
-      navigate("/login");
-      return;
-    }
-
+    // localStorage 토큰 존재 여부는 인가 기준이 아니므로, 로그인 여부는 서버 세션(checkLoginStatus)으로 확인한다.
     const requestId = ++detailRequestId.current;
     setIsDetailLoading(true);
     setDetailError(null);
+    setSessionError(null);
 
     try {
+      let isLoggedIn: boolean;
+      try {
+        isLoggedIn = await checkLoginStatus();
+      } catch {
+        if (requestId === detailRequestId.current) {
+          setDetailError(SESSION_CHECK_ERROR_MESSAGE);
+        }
+        return;
+      }
+
+      if (requestId !== detailRequestId.current) return;
+      if (!isLoggedIn) {
+        navigate("/login");
+        return;
+      }
+
       const profile = await profileApi.getMyProfile();
       if (requestId !== detailRequestId.current) return;
       const postDetail = await postsApi.getPost(postId);
@@ -135,6 +153,23 @@ const CategoryPage = ({
       if (requestId === detailRequestId.current) {
         setIsDetailLoading(false);
       }
+    }
+  };
+
+  // 글쓰기 이동 전 서버 세션을 확인한다.
+  const handleWriteClick = async () => {
+    if (isCheckingWriteSession) return;
+
+    setIsCheckingWriteSession(true);
+    setSessionError(null);
+
+    try {
+      const isLoggedIn = await checkLoginStatus();
+      navigate(isLoggedIn ? "/posts/new" : "/login");
+    } catch {
+      setSessionError(SESSION_CHECK_ERROR_MESSAGE);
+    } finally {
+      setIsCheckingWriteSession(false);
     }
   };
 
@@ -186,11 +221,13 @@ const CategoryPage = ({
           <S.Title>{categoryName}</S.Title>
           <S.WriteButton
             type="button"
-            onClick={() => navigate(hasStoredAccessToken() ? "/posts/new" : "/login")}
+            onClick={() => void handleWriteClick()}
+            disabled={isCheckingWriteSession}
           >
             글쓰기
           </S.WriteButton>
         </S.ContentHeader>
+        {sessionError && <p role="alert">{sessionError}</p>}
         <S.Description>{categoryName} 게시판입니다.</S.Description>
         <S.CategoryMeta>게시글 {totalElements}개</S.CategoryMeta>
 
